@@ -639,12 +639,18 @@ function showResults(vids){
 function saveOrShare(v, shareable){
   const file=new File([v.blob], v.name, {type:v.type});
   if (shareable && navigator.canShare && navigator.canShare({files:[file]})){
-    navigator.share({ files:[file], title:v.nome }).catch(()=>{});
-  } else {
-    const a=document.createElement('a'); a.href=v._url; a.download=v.name;
-    document.body.appendChild(a); a.click(); a.remove();
-    toast('Vídeo baixado.');
+    try {
+      const p = navigator.share({ files:[file], title:v.nome });
+      if (p && p.catch) p.catch(err=>{ if (!err || err.name!=='AbortError') downloadVideo(v); });
+      return;                                   // compartilhar abriu (ou o usuário cancelou)
+    } catch(e){ /* alguns navegadores (ex.: Brave no PC) estouram aqui -> baixa */ }
   }
+  downloadVideo(v);
+}
+function downloadVideo(v){
+  const a=document.createElement('a'); a.href=v._url||URL.createObjectURL(v.blob); a.download=v.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  toast('Vídeo baixado.');
 }
 $('#resultClose').onclick=()=>{
   $('#result').classList.add('hidden');
