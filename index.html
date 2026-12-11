@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Meu Teleprompter</title>
+<style>
+  :root { --bg:#0d0e10; --fg:#f2f2f2; --muted:#9aa0a6; --accent:#e11; --panel:#17191c; --pill:#26292e; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  body { overflow:hidden; }
+  button { font:inherit; color:inherit; cursor:pointer; border:0; background:none; }
+  .hidden { display:none !important; }
+  .val { color:var(--accent); font-variant-numeric:tabular-nums; }
+
+  /* ===== Tela de roteiro ===== */
+  #setup { padding:22px; max-width:720px; margin:0 auto; height:100%; overflow:auto; }
+  #setup h1 { font-size:22px; margin:6px 0 16px; }
+  #setup label { display:block; font-size:14px; color:var(--muted); margin:14px 0 6px; }
+  #script { width:100%; min-height:220px; resize:vertical; background:var(--panel); color:var(--fg);
+    border:1px solid #2a2d31; border-radius:12px; padding:14px; font-size:18px; line-height:1.5; }
+  #start { width:100%; margin-top:16px; padding:16px; font-size:18px; font-weight:700;
+    background:var(--accent); color:#fff; border-radius:14px; }
+  .setup-set { margin-top:18px; border-top:1px solid #23262a; padding-top:8px; }
+  .setup-set .srow { margin:14px 0; }
+  .setup-set .srow label { display:flex; justify-content:space-between; align-items:center; }
+  .setup-set .srow span { color:var(--accent); font-weight:700; }
+  .setup-set input[type=range] { width:100%; accent-color:var(--accent); margin-top:6px; }
+  #setupMsg { color:#ff7a7a; margin-top:14px; font-weight:600; }
+
+  /* ===== Palco ===== */
+  #stage { position:fixed; inset:0; background:#000; }
+  #cam { position:absolute; inset:0; width:100%; height:100%; background:#000; object-fit:contain; }
+  /* moldura que mostra a área que será gravada */
+  .framebox { position:absolute; border:2px solid rgba(255,255,255,.6); border-radius:6px;
+    box-shadow:0 0 0 9999px rgba(0,0,0,.35); pointer-events:none; }
+  .framebox.noshadow { box-shadow:none; }
+  .framebox .flab { position:absolute; top:6px; left:8px; font-size:12px; font-weight:700;
+    background:rgba(0,0,0,.6); padding:2px 8px; border-radius:6px; }
+  /* faixa do texto, por cima do vídeo (NÃO entra na gravação) */
+  #overlay { position:absolute; left:0; right:0; top:50%; transform:translateY(-50%);
+    overflow:hidden; pointer-events:none; }
+  /* no modo "Os dois" a legenda fica numa faixa no topo, fora das imagens */
+  #overlay.top { top:0; transform:none; }
+  #scroller { position:absolute; left:0; right:0; padding:0 7%; will-change:transform;
+    text-shadow:0 2px 10px rgba(0,0,0,.9); }
+  #scroller span.said { opacity:.4; }
+  #scroller span.now { color:#ffd84d; }
+  #guide { position:absolute; left:0; right:0; top:50%; height:2px; background:rgba(255,216,77,.5); pointer-events:none; }
+
+  /* prévia dupla */
+  #dual { position:absolute; inset:0; z-index:2; display:none; flex-direction:column;
+    align-items:center; justify-content:center; gap:10px; background:#000; }
+  #dual.show { display:flex; }
+  .dbox { position:relative; overflow:hidden; border-radius:8px; background:#111;
+    border:2px solid rgba(255,255,255,.35); }
+  .dbox video { width:100%; height:100%; object-fit:cover; display:block; }
+  .dbox .dlab { position:absolute; top:6px; left:8px; z-index:3; font-size:12px; font-weight:700;
+    background:rgba(0,0,0,.6); padding:2px 8px; border-radius:6px; }
+
+  /* ===== Topo ===== */
+  #top { position:absolute; top:0; left:0; right:0; z-index:4;
+    padding:calc(10px + env(safe-area-inset-top)) 14px 10px; display:flex; justify-content:space-between;
+    background:linear-gradient(to bottom,rgba(0,0,0,.55),transparent); }
+  #top button { background:rgba(40,42,46,.85); padding:8px 14px; border-radius:10px; }
+
+  /* ===== Controles de baixo ===== */
+  #controls { position:absolute; left:0; right:0; bottom:0; z-index:4;
+    padding:10px 10px calc(10px + env(safe-area-inset-bottom));
+    background:linear-gradient(to top,rgba(0,0,0,.75),transparent); }
+  #quick { display:flex; gap:8px; justify-content:center; margin-bottom:12px; flex-wrap:wrap; }
+  #quick .pill { display:flex; align-items:center; gap:10px; background:var(--pill);
+    border-radius:999px; padding:8px 14px; }
+  #quick .pill.on { background:#2b7; color:#000; }
+  #quick .pill button { font-weight:700; }
+  #quick .step { min-width:64px; text-align:center; font-weight:700; }
+  #dock { display:flex; align-items:center; justify-content:space-around; }
+  .dock-btn { display:flex; flex-direction:column; align-items:center; gap:4px; color:#fff; font-size:12px; }
+  .dock-btn svg { width:26px; height:26px; fill:none; stroke:#fff; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .dock-btn.active { color:var(--accent); }
+  .dock-btn.active svg { stroke:var(--accent); }
+  #recBtn { width:74px; height:74px; border-radius:50%; background:var(--accent);
+    border:4px solid #fff; }
+  #recBtn.recording { border-radius:16px; }
+
+  /* ===== Painel de ajustes ===== */
+  #sheet { position:absolute; left:0; right:0; bottom:0; z-index:6; max-width:560px; margin:0 auto;
+    max-height:78%; overflow-y:auto; background:var(--panel); border-radius:18px 18px 0 0;
+    padding:8px 18px 20px; -webkit-overflow-scrolling:touch; }
+  .grab { width:40px; height:4px; background:#555; border-radius:4px; margin:6px auto 10px; }
+  .set { margin:16px 0; }
+  .set .head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .set .head span:first-child { color:var(--fg); }
+  .set input[type=range] { width:100%; accent-color:var(--accent); }
+  .seg { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:14px 0; }
+  .seg > span { color:var(--fg); }
+  .opts { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .opt { background:var(--pill); color:#fff; border-radius:10px; padding:8px 14px; }
+  .opt.on { background:var(--accent); color:#fff; font-weight:700; }
+  .caminfo { color:var(--muted); font-size:12px; margin:10px 0; }
+
+  /* ===== Editor rápido de texto / contagem / aviso ===== */
+  #editor { position:absolute; inset:0; z-index:7; background:rgba(0,0,0,.9); padding:18px; display:flex; flex-direction:column; }
+  #editor textarea { flex:1; background:var(--panel); color:var(--fg); border:1px solid #2a2d31;
+    border-radius:12px; padding:14px; font-size:18px; line-height:1.5; }
+  #editor .erow { display:flex; gap:10px; margin-top:12px; }
+  #editor .erow button { flex:1; padding:14px; border-radius:12px; font-weight:700; }
+  #editApply { background:var(--accent); color:#fff; }
+  #editCancel { background:var(--pill); color:#fff; }
+  #cd { position:absolute; inset:0; z-index:5; display:flex; align-items:center; justify-content:center;
+    font-size:130px; font-weight:800; text-shadow:0 4px 24px #000; }
+  #toast { position:absolute; left:50%; top:14%; transform:translateX(-50%); z-index:8;
+    background:rgba(0,0,0,.88); padding:12px 18px; border-radius:12px; max-width:85%; text-align:center; }
+</style>
+</head>
+<body>
+
+<!-- ===== TELA 1: ROTEIRO ===== -->
+<section id="setup">
+  <h1>Meu Teleprompter</h1>
+  <label for="script">Seu roteiro</label>
+  <textarea id="script" placeholder="Cole ou escreva aqui o texto que você vai ler…"></textarea>
+
+  <div class="setup-set">
+    <div class="srow"><label>Velocidade <span id="setvSpeed"></span></label><input id="setSpeed" type="range" min="1" max="20"></div>
+    <div class="srow"><label>Tamanho da letra <span id="setvFont"></span></label><input id="setFont" type="range" min="20" max="90"></div>
+    <div class="srow"><label>Espaço entre linhas <span id="setvLine"></span></label><input id="setLine" type="range" min="10" max="30"></div>
+    <div class="seg"><span>Rolagem</span><div class="opts" data-group="voice">
+      <button class="opt" data-v="0">Velocidade</button><button class="opt" data-v="1">Acompanha a voz</button></div></div>
+    <div class="seg"><span>Formato</span><div class="opts" data-group="format">
+      <button class="opt" data-v="9:16">9:16</button><button class="opt" data-v="16:9">16:9</button><button class="opt" data-v="both">Os dois</button></div></div>
+  </div>
+
+  <div id="setupMsg" class="hidden"></div>
+  <button id="start">Abrir câmera e começar</button>
+</section>
+
+<!-- ===== TELA 2: PALCO ===== -->
+<section id="stage" class="hidden">
+  <video id="cam" playsinline muted></video>
+  <div id="frame" class="framebox hidden"><span class="flab"></span></div>
+  <div id="frame2" class="framebox hidden"><span class="flab"></span></div>
+  <div id="overlay"><div id="scroller"></div><div id="guide"></div></div>
+
+  <!-- Prévia dupla (modo "Os dois"): mostra as duas gravações lado a lado (empilhadas) -->
+  <div id="dual">
+    <div class="dbox" id="dboxV"><video id="camV" playsinline muted></video><span class="dlab">Em pé 9:16</span></div>
+    <div class="dbox" id="dboxH"><video id="camH" playsinline muted></video><span class="dlab">Deitado 16:9</span></div>
+  </div>
+
+  <div id="top">
+    <button id="back">‹ Voltar</button>
+    <button id="flip">Virar câmera</button>
+  </div>
+
+  <div id="cd" class="hidden"></div>
+  <div id="toast" class="hidden"></div>
+
+  <div id="controls">
+    <div id="quick">
+      <div class="pill" id="pVoice"><span>🎤</span><button id="qVoice">Voz</button></div>
+      <div class="pill"><button id="qSlow">−</button><span class="step" id="qSpeed">Vel 6</span><button id="qFast">+</button></div>
+      <div class="pill"><button id="qFontDown">A−</button><button id="qFontUp" style="font-size:20px">A+</button></div>
+    </div>
+    <div id="dock">
+      <button class="dock-btn" id="dText"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Texto</span></button>
+      <button class="dock-btn" id="dSet"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Ajustes</span></button>
+      <button id="recBtn" aria-label="Gravar"></button>
+      <button class="dock-btn" id="dPlay"><svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg><span>Rolar</span></button>
+      <button class="dock-btn" id="dTop"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span>Início</span></button>
+    </div>
+  </div>
+
+  <!-- Painel de ajustes -->
+  <div id="sheet" class="hidden">
+    <div class="grab"></div>
+    <div class="set"><div class="head"><span>Velocidade</span><span class="val" id="vSpeed"></span></div><input id="rSpeed" type="range" min="1" max="20"></div>
+    <div class="set"><div class="head"><span>Tamanho da letra</span><span class="val" id="vFont"></span></div><input id="rFont" type="range" min="20" max="90"></div>
+    <div class="set"><div class="head"><span>Espaço entre linhas</span><span class="val" id="vLine"></span></div><input id="rLine" type="range" min="10" max="30"></div>
+    <div class="set"><div class="head"><span>Escurecer fundo do texto</span><span class="val" id="vDim"></span></div><input id="rDim" type="range" min="0" max="90"></div>
+    <div class="set"><div class="head"><span>Altura da área do texto</span><span class="val" id="vArea"></span></div><input id="rArea" type="range" min="25" max="100"></div>
+
+    <div class="seg"><span>Rolagem</span><div class="opts" data-group="voice">
+      <button class="opt" data-v="0">Velocidade fixa</button><button class="opt" data-v="1">Acompanha a voz</button></div></div>
+    <div class="seg"><span>Espaço antes do texto</span><div class="opts" data-group="pad">
+      <button class="opt" data-v="0">Nenhum</button><button class="opt" data-v="1">1 linha</button><button class="opt" data-v="2">2 linhas</button><button class="opt" data-v="4">4 linhas</button></div></div>
+    <div class="seg"><span>Alinhamento</span><div class="opts" data-group="align">
+      <button class="opt" data-v="left">Esquerda</button><button class="opt" data-v="center">Centro</button></div></div>
+    <div class="seg"><span>Espelhar texto</span><div class="opts" data-group="mirror">
+      <button class="opt" data-v="0">Não</button><button class="opt" data-v="1">Sim (vidro)</button></div></div>
+    <div class="seg"><span>Contagem</span><div class="opts" data-group="cd">
+      <button class="opt" data-v="0">Não</button><button class="opt" data-v="3">3 s</button><button class="opt" data-v="5">5 s</button></div></div>
+    <div class="seg"><span>Formato do vídeo</span><div class="opts" data-group="format">
+      <button class="opt" data-v="9:16">Em pé 9:16</button><button class="opt" data-v="16:9">Deitado 16:9</button><button class="opt" data-v="both">Os dois</button><button class="opt" data-v="3:4">3:4</button><button class="opt" data-v="full">Cheio</button></div></div>
+    <div class="caminfo" id="caminfo"></div>
+    <div class="seg"><span>Câmera</span><div class="opts" data-group="facing">
+      <button class="opt" data-v="user">Frente</button><button class="opt" data-v="environment">Trás</button></div></div>
+    <button class="opt on" id="sheetClose" style="width:100%;margin-top:6px;padding:14px">Fechar</button>
+  </div>
+
+  <!-- Editor rápido -->
+  <div id="editor" class="hidden">
+    <textarea id="editText"></textarea>
+    <div class="erow"><button id="editCancel">Cancelar</button><button id="editApply">Aplicar</button></div>
+  </div>
+</section>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+
+/* ================= Configurações ================= */
+const cfg = {
+  speed:6, font:36, line:1.4, dim:50, area:40,
+  voice:false, pad:1, align:'left', mirror:false, cd:3,
+  fit:'cover', format:'9:16', facing:'environment', text:''
+};
+try { Object.assign(cfg, JSON.parse(localStorage.getItem('tp2') || '{}')); } catch (e) {}
+function save() { cfg.text = $('#script').value; localStorage.setItem('tp2', JSON.stringify(cfg)); }
+
+$('#script').value = cfg.text || '';
+
+/* controles básicos da tela inicial */
+$('#setSpeed').value = cfg.speed;   $('#setvSpeed').textContent = cfg.speed;
+$('#setFont').value  = cfg.font;    $('#setvFont').textContent  = cfg.font + ' px';
+$('#setLine').value  = cfg.line*10; $('#setvLine').textContent  = cfg.line.toFixed(1);
+$('#setSpeed').oninput = e => { cfg.speed=+e.target.value; $('#setvSpeed').textContent=cfg.speed; };
+$('#setFont').oninput  = e => { cfg.font =+e.target.value; $('#setvFont').textContent=cfg.font+' px'; };
+$('#setLine').oninput  = e => { cfg.line =+e.target.value/10; $('#setvLine').textContent=cfg.line.toFixed(1); };
+$('#script').addEventListener('input', () => $('#setupMsg').classList.add('hidden'));
+setGroup('voice', cfg.voice?1:0); setGroup('format', cfg.format);
+
+/* ================= Elementos ================= */
+const stage = $('#stage'), cam = $('#cam'), overlay = $('#overlay'),
+      scroller = $('#scroller'), frameEl = $('#frame'), sheet = $('#sheet');
+
+/* ================= Texto em palavras ================= */
+let words = [], idx = 0;
+function normalize(s){ return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,''); }
+function buildText() {
+  scroller.innerHTML = ''; words = []; idx = 0;
+  const raw = (cfg.text || '').trim() || 'Escreva seu roteiro na tela anterior.';
+  for (const w of raw.split(/\s+/)) {
+    const span = document.createElement('span');
+    span.textContent = w + ' ';
+    scroller.appendChild(span);
+    words.push({ el: span, clean: normalize(w) });
+  }
+}
+
+/* ================= Rolagem ================= */
+let off = 0, playing = false, raf = 0, last = 0;
+const areaH = () => overlay.clientHeight;
+const startY = () => areaH() / 2;
+const maxOff = () => Math.max(1, scroller.scrollHeight + startY());
+function paint() {
+  scroller.style.transform = `translateY(${startY() - off}px)` + (cfg.mirror ? ' scaleX(-1)' : '');
+}
+function frame(t) {
+  if (!playing) return;
+  if (!last) last = t;
+  const dt = (t - last) / 1000; last = t;
+  if (!cfg.voice) {
+    off = Math.min(maxOff(), off + cfg.speed * 11 * dt);
+    paint();
+    if (off >= maxOff()) return setPlay(false);
+  }
+  raf = requestAnimationFrame(frame);
+}
+function setPlay(on) {
+  playing = on;
+  $('#dPlay').classList.toggle('active', on);
+  $('#dPlay').querySelector('span').textContent = on ? 'Pausar' : 'Rolar';
+  if (on) { last = 0; raf = requestAnimationFrame(frame); if (cfg.voice) startVoice(); }
+  else { cancelAnimationFrame(raf); stopVoice(); }
+}
+
+/* ================= Voz (online: Web Speech — Chrome/Edge) ================= */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recog = null;
+
+function startVoice() {
+  if (!SR) { toast('Este navegador não reconhece voz. Use o Chrome ou o Edge, ou o modo Velocidade.', 6000); return; }
+  if (recog) return;
+  recog = new SR(); recog.lang = 'pt-BR'; recog.continuous = true; recog.interimResults = true;
+  recog.onresult = e => { let txt=''; for (let i=e.resultIndex;i<e.results.length;i++) txt+=' '+e.results[i][0].transcript; follow(txt); };
+  recog.onerror = ev => { if (ev.error==='network') toast('Este navegador bloqueou o serviço de voz (ex.: Brave). Use Chrome ou Edge.', 6000); };
+  recog.onend = () => { if (playing && cfg.voice) { recog=null; startVoice(); } };
+  try { recog.start(); } catch (e) {}
+}
+function stopVoice() {
+  if (recog) { const r=recog; recog=null; try { r.abort(); } catch(e){} }
+}
+function follow(spoken) {
+  const said = spoken.split(/\s+/).map(normalize).filter(Boolean);
+  if (!said.length) return;
+  const newest = said[said.length-1]; if (!newest) return;
+  for (let j=idx; j<Math.min(words.length, idx+4); j++) {
+    if (words[j].clean === newest) { markTo(j); return; }
+  }
+}
+function markTo(j) {
+  for (let k=0;k<words.length;k++) words[k].el.className = k<j ? 'said' : (k===j ? 'now' : '');
+  idx = j;
+  off = Math.min(maxOff(), Math.max(0, words[j].el.offsetTop));
+  paint();
+}
+
+/* ================= Câmera ================= */
+let stream = null;
+async function openCamera() {
+  stopCamera();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: cfg.facing, width:{ideal:1920}, height:{ideal:1080} }, audio: true
+    });
+    cam.srcObject = stream; await cam.play();
+    cam.onloadedmetadata = () => { applyMode(); paint(); };
+    applyMode();
+  } catch (e) { toast('Não consegui abrir a câmera. Libere no cadeado ao lado do endereço.'); }
+}
+function stopCamera() { if (stream) { stream.getTracks().forEach(t=>t.stop()); stream=null; } }
+$('#flip').onclick = async () => { cfg.facing = cfg.facing==='user'?'environment':'user'; syncSheet(); await openCamera(); };
+
+const frame2El = $('#frame2');
+const dual = $('#dual'), dboxV = $('#dboxV'), dboxH = $('#dboxH'), camV = $('#camV'), camH = $('#camH');
+
+// manda o mesmo sinal da câmera para as duas prévias
+function bindPreviews(){
+  for (const v of [camV, camH]) {
+    if (v.srcObject !== stream) { v.srcObject = stream; v.play().catch(()=>{}); }
+  }
+}
+// dimensiona as caixas: a vertical (9:16) é a principal (maior) em cima,
+// a horizontal (16:9) menor embaixo
+function layoutDual(){
+  const W = stage.clientWidth, H = stage.clientHeight;
+  const topH = 56, barH = $('#controls').offsetHeight || 150, gap = 12;
+  dual.style.paddingTop = topH+'px'; dual.style.paddingBottom = barH+'px';
+  const avail = H - topH - barH, maxW = W*0.9;
+  let vh = avail*0.64, vw = vh*(9/16); if (vw > maxW){ vw = maxW; vh = vw/(9/16); }
+  let hh = avail - vh - gap, hw = hh*(16/9);
+  if (hw > maxW){ hw = maxW; hh = hw/(16/9); }
+  if (hh < 60){ hh = Math.max(60, avail*0.28); hw = Math.min(maxW, hh*(16/9)); hh = hw/(16/9); }
+  dboxV.style.width = vw+'px'; dboxV.style.height = vh+'px';
+  dboxH.style.width = hw+'px'; dboxH.style.height = hh+'px';
+}
+// alterna entre tela cheia (formatos simples) e prévia dupla ("Os dois")
+function applyMode(){
+  const both = cfg.format === 'both';
+  dual.classList.toggle('show', both);
+  cam.classList.remove('hidden');               // mantém a câmera decodificando
+  overlay.classList.add('top');                 // leitura na parte de cima (olho perto da câmera)
+  frameEl.classList.add('hidden'); frame2El.classList.add('hidden');
+  if (both) {
+    camV.style.objectFit = 'cover'; camH.style.objectFit = 'cover';  // recorte correto de cada formato
+    if (overlay.parentElement !== dboxV) dboxV.appendChild(overlay);  // texto sobre a câmera em pé
+    // limpa estilos de caixa do modo simples para a CSS valer dentro da prévia
+    Object.assign(overlay.style, { left:'', top:'', right:'', width:'', height:cfg.area+'%', transform:'', zIndex:'2' });
+    Object.assign(cam.style, { left:'0', top:'0', width:'100%', height:'100%' });
+    bindPreviews(); layoutDual();
+  } else {
+    if (overlay.parentElement !== stage) stage.insertBefore(overlay, $('#top'));
+    // câmera e legenda viram uma CAIXA central no formato escolhido (= o que será gravado)
+    const r = singleFrameRect();
+    Object.assign(cam.style, { left:r.x+'px', top:r.y+'px', width:r.w+'px', height:r.h+'px', objectFit:'cover' });
+    // câmera ocupa a caixa toda; o TEXTO fica numa coluna estreita e centralizada (perto da lente),
+    // pra não precisar balançar a cabeça lendo numa tela larga (ex.: 16:9 no computador)
+    const colW = Math.min(r.w, 620);
+    Object.assign(overlay.style, { left:(r.x+(r.w-colW)/2)+'px', right:'auto', top:r.y+'px', width:colW+'px',
+      height:(r.h*cfg.area/100)+'px', transform:'none', zIndex:'2' });
+  }
+  setControlsWidth();
+  updateCamInfo();
+}
+// retângulo central do formato escolhido, encaixado na tela (no celular em 9:16 ocupa a largura toda)
+function singleFrameRect(){
+  const W = stage.clientWidth, H = stage.clientHeight;
+  if (cfg.format === 'full') return { x:0, y:0, w:W, h:H };
+  const ar = formatAR(); let w = W, h = W/ar; if (h > H){ h = H; w = h*ar; }
+  return { x:(W-w)/2, y:(H-h)/2, w, h };
+}
+
+// mantém os controles na largura do vídeo (não espalhados pela tela toda)
+function mainVideoWidth(){
+  const W = stage.clientWidth, H = stage.clientHeight;
+  if (cfg.format==='both') return dboxH.offsetWidth || Math.min(W*0.9, (H*0.3)*(16/9));
+  const ar = formatAR(); let w = W, h = W/ar; if (h>H){ h=H; w=h*ar; }
+  return Math.min(W*0.98, w*0.96);
+}
+function setControlsWidth(){
+  // largura fixa e confortável, centralizada: nunca estica pra tela toda (ex.: 16:9 no PC),
+  // nem passa da largura do vídeo quando ele é estreito (9:16 / celular)
+  const w = Math.round(Math.min(mainVideoWidth(), 600));
+  for (const el of [$('#quick'), $('#dock')]) { el.style.maxWidth = w+'px'; el.style.marginLeft='auto'; el.style.marginRight='auto'; }
+}
+/* razão de aspecto de um formato */
+function arOf(fmt) {
+  if (fmt==='9:16') return 9/16;
+  if (fmt==='16:9') return 16/9;
+  if (fmt==='3:4') return 3/4;
+  return (cam.videoWidth||16)/(cam.videoHeight||9); // 'full' = sensor inteiro
+}
+function formatAR(){ return arOf(cfg.format); }
+
+// posiciona uma moldura (ar) encaixada na tela
+function placeFrame(el, ar, label, shadow) {
+  const W=stage.clientWidth, H=stage.clientHeight;
+  let w=W, h=W/ar; if (h>H){ h=H; w=H*ar; }
+  w*=0.95; h*=0.95;
+  el.style.width=w+'px'; el.style.height=h+'px';
+  el.style.left=(W-w)/2+'px'; el.style.top=(H-h)/2+'px';
+  el.querySelector('.flab').textContent=label;
+  el.classList.toggle('noshadow', !shadow);
+  el.classList.remove('hidden');
+}
+function updateFrame() {
+  frameEl.classList.add('hidden'); frame2El.classList.add('hidden');
+  if (cfg.format==='full') return;
+  if (cfg.format==='both') {
+    // mostra as duas áreas, sem escurecer (ficaria confuso sobreposto)
+    placeFrame(frameEl,  16/9, 'Deitado 16:9', false);
+    placeFrame(frame2El, 9/16, 'Em pé 9:16',   false);
+  } else {
+    const lab = cfg.format==='9:16'?'Em pé 9:16':cfg.format==='16:9'?'Deitado 16:9':'3:4';
+    placeFrame(frameEl, formatAR(), lab, true);
+  }
+}
+function updateCamInfo() {
+  const vw=cam.videoWidth, vh=cam.videoHeight;
+  if (!vw) { $('#caminfo').textContent=''; return; }
+  if (cfg.format==='both') {
+    const v=targetSize(vw,vh,9/16), h=targetSize(vw,vh,16/9);
+    $('#caminfo').textContent = `Câmera: ${vw}×${vh} · em pé ${v.cw}×${v.ch} + deitado ${h.cw}×${h.ch}`;
+  } else {
+    const {cw,ch}=targetSize(vw,vh,formatAR());
+    $('#caminfo').textContent = `Câmera: ${vw}×${vh} · gravação sai ${cw}×${ch}`;
+  }
+}
+
+/* ================= Gravação via canvas (recorta no formato) ================= */
+// Cada "pipe" é uma saída de vídeo: um canvas + um gravador. No modo "Os dois"
+// rodam duas ao mesmo tempo (9:16 e 16:9), lendo a mesma câmera e o mesmo áudio.
+let pipes=[], drawing=false, drawRAF=0;
+function targetSize(vw,vh,ar){ let cw=vw, ch=Math.round(vw/ar); if (ch>vh){ ch=vh; cw=Math.round(vh*ar);} return {cw:cw-(cw%2), ch:ch-(ch%2)}; }
+function pickMime(){ return ['video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))||''; }
+
+function drawFrame(){
+  if (!drawing) return;
+  for (const pp of pipes) {
+    const v=pp.src, vw=v.videoWidth, vh=v.videoHeight;
+    const c=pp.canvas, cx=pp.ctx;
+    cx.fillStyle='#000'; cx.fillRect(0,0,c.width,c.height);
+    if (vw && vh) {
+      const s = pp.fit==='cover' ? Math.max(c.width/vw,c.height/vh) : Math.min(c.width/vw,c.height/vh);
+      const dw=vw*s, dh=vh*s;
+      cx.drawImage(v, (c.width-dw)/2, (c.height-dh)/2, dw, dh);
+    }
+  }
+  drawRAF = requestAnimationFrame(drawFrame);
+}
+
+$('#recBtn').onclick = () => pipes.length ? stopRec() : (cfg.cd ? countdown(startRec) : startRec());
+function countdown(done){
+  const el=$('#cd'); let n=cfg.cd; el.classList.remove('hidden'); el.textContent=n;
+  const iv=setInterval(()=>{ n--; if(n<=0){ clearInterval(iv); el.classList.add('hidden'); done(); } else el.textContent=n; },1000);
+}
+
+function startRec(){
+  if (!stream){ toast('A câmera não está ligada.'); return; }
+  // cada saída desenha de um vídeo VISÍVEL (nunca de um escondido, que o Brave pode
+  // congelar): no "Os dois" usa as duas prévias; nos demais, a tela cheia.
+  const defs = cfg.format==='both'
+    ? [{ ar:9/16, label:'-vertical', fit:'cover', src:cam }, { ar:16/9, label:'-horizontal', fit:'cover', src:cam }]
+    : [{ ar:formatAR(), label:'', fit:'cover', src:cam }];
+  pipes = [];
+  for (const d of defs) {
+    const vw=d.src.videoWidth||cam.videoWidth||1280, vh=d.src.videoHeight||cam.videoHeight||720;
+    const {cw,ch}=targetSize(vw,vh,d.ar);
+    const c=document.createElement('canvas'); c.width=cw; c.height=ch;
+    const cx=c.getContext('2d');
+    const mixed=new MediaStream();
+    c.captureStream(30).getVideoTracks().forEach(t=>mixed.addTrack(t));
+    stream.getAudioTracks().forEach(t=>mixed.addTrack(t)); // mesmo áudio nas duas
+    const chunks=[]; let r;
+    try { r=new MediaRecorder(mixed,{mimeType:pickMime()}); }
+    catch(e){ continue; }
+    r.ondataavailable=e=>{ if(e.data.size) chunks.push(e.data); };
+    r.onstop=()=>saveVideo(chunks, d.label);
+    r.start();
+    pipes.push({ canvas:c, ctx:cx, rec:r, fit:d.fit, src:d.src });
+  }
+  if (!pipes.length){ toast('Este navegador não grava vídeo.'); return; }
+  drawing=true; drawFrame();
+  $('#recBtn').classList.add('recording');
+  if (!playing) setPlay(true);
+}
+
+function stopRec(){
+  if (!pipes.length) return;
+  drawing=false; cancelAnimationFrame(drawRAF);
+  pipes.forEach(p=>{ try { p.rec.stop(); } catch(e){} });
+  pipes=[];
+  $('#recBtn').classList.remove('recording'); setPlay(false);
+}
+
+function saveVideo(chunks, label){
+  if (!chunks.length) return;
+  const type=chunks[0].type||'video/webm'; const ext=type.includes('mp4')?'mp4':'webm';
+  const blob=new Blob(chunks,{type}); const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download='teleprompter-'+Date.now()+(label||'')+'.'+ext; a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),15000);
+  const nome = label==='-vertical'?' (em pé)' : label==='-horizontal'?' (deitado)' : '';
+  toast('Vídeo salvo'+nome+' nos downloads.');
+}
+
+/* ================= Aplicar configurações ao vivo ================= */
+function applyLive(){
+  scroller.style.fontSize=cfg.font+'px';
+  scroller.style.lineHeight=cfg.line;
+  scroller.style.textAlign=cfg.align;
+  scroller.style.paddingTop=(cfg.pad*cfg.font*cfg.line)+'px';
+  overlay.style.height=cfg.area+'%';
+  overlay.style.background='rgba(0,0,0,'+(cfg.dim/100)+')';
+  cam.style.objectFit='cover';
+  applyMode();
+  // rótulos rápidos
+  $('#qSpeed').textContent='Vel '+cfg.speed;
+  $('#pVoice').classList.toggle('on',cfg.voice);
+  paint();
+}
+
+/* ================= Painel: sincronizar e reagir ================= */
+function syncSheet(){
+  $('#rSpeed').value=cfg.speed; $('#vSpeed').textContent=cfg.speed;
+  $('#rFont').value=cfg.font;   $('#vFont').textContent=cfg.font+' px';
+  $('#rLine').value=cfg.line*10;$('#vLine').textContent=cfg.line.toFixed(1);
+  $('#rDim').value=cfg.dim;     $('#vDim').textContent=cfg.dim+'%';
+  $('#rArea').value=cfg.area;   $('#vArea').textContent=cfg.area+'%';
+  setGroup('voice', cfg.voice?1:0); setGroup('pad', cfg.pad); setGroup('align', cfg.align);
+  setGroup('mirror', cfg.mirror?1:0); setGroup('cd', cfg.cd);
+  setGroup('format', cfg.format); setGroup('facing', cfg.facing);
+}
+function setGroup(group,val){
+  $$('.opts[data-group="'+group+'"] .opt').forEach(b=>b.classList.toggle('on', b.dataset.v==String(val)));
+}
+// sliders
+$('#rSpeed').oninput=e=>{ cfg.speed=+e.target.value; $('#vSpeed').textContent=cfg.speed; $('#qSpeed').textContent='Vel '+cfg.speed; };
+$('#rFont').oninput =e=>{ cfg.font=+e.target.value;  $('#vFont').textContent=cfg.font+' px'; applyLive(); };
+$('#rLine').oninput =e=>{ cfg.line=+e.target.value/10; $('#vLine').textContent=cfg.line.toFixed(1); applyLive(); };
+$('#rDim').oninput  =e=>{ cfg.dim=+e.target.value;  $('#vDim').textContent=cfg.dim+'%'; applyLive(); };
+$('#rArea').oninput =e=>{ cfg.area=+e.target.value; $('#vArea').textContent=cfg.area+'%'; applyLive(); };
+// grupos de botões
+$$('.opts').forEach(g=>{
+  g.addEventListener('click', async ev=>{
+    const btn=ev.target.closest('.opt'); if(!btn) return;
+    const group=g.dataset.group, v=btn.dataset.v;
+    if (group==='voice'){ setPlay(false); cfg.voice=v==='1'; }
+    else if (group==='pad') cfg.pad=+v;
+    else if (group==='align') cfg.align=v;
+    else if (group==='mirror') cfg.mirror=v==='1';
+    else if (group==='cd') cfg.cd=+v;
+    else if (group==='format') cfg.format=v;
+    else if (group==='facing'){ cfg.facing=v; setGroup('facing',v); await openCamera(); }
+    setGroup(group, (group==='voice'||group==='mirror') ? (btn.dataset.v) : v);
+    applyLive();
+  });
+});
+
+/* ================= Barra rápida e dock ================= */
+$('#qVoice').onclick = () => { setPlay(false); cfg.voice=!cfg.voice; syncSheet(); applyLive(); };
+$('#qSlow').onclick  = () => { cfg.speed=Math.max(1,cfg.speed-1); applyLive(); };
+$('#qFast').onclick  = () => { cfg.speed=Math.min(20,cfg.speed+1); applyLive(); };
+$('#qFontDown').onclick = () => { cfg.font=Math.max(20,cfg.font-2); applyLive(); };
+$('#qFontUp').onclick   = () => { cfg.font=Math.min(90,cfg.font+2); applyLive(); };
+$('#dPlay').onclick = () => setPlay(!playing);
+$('#dTop').onclick  = () => { off=0; idx=0; words.forEach(w=>w.el.className=''); paint(); };
+$('#dSet').onclick  = () => { syncSheet(); sheet.classList.remove('hidden'); };
+$('#sheetClose').onclick = () => sheet.classList.add('hidden');
+
+/* ================= Editor rápido de texto ================= */
+$('#dText').onclick = () => { $('#editText').value = cfg.text || $('#script').value || ''; $('#editor').classList.remove('hidden'); };
+$('#editCancel').onclick = () => $('#editor').classList.add('hidden');
+$('#editApply').onclick = () => {
+  if (!$('#editText').value.trim()) { toast('O roteiro não pode ficar vazio.'); return; }
+  cfg.text=$('#editText').value; $('#script').value=cfg.text; save();
+  buildText(); applyLive(); off=0; idx=0; paint(); $('#editor').classList.add('hidden');
+};
+
+/* ================= Navegação ================= */
+$('#start').onclick = async () => {
+  if (!$('#script').value.trim()) {
+    const m=$('#setupMsg'); m.textContent='✍️ Escreva ou cole seu roteiro antes de abrir a câmera.';
+    m.classList.remove('hidden'); $('#script').focus(); return;
+  }
+  $('#setupMsg').classList.add('hidden');
+  save(); buildText();
+  $('#setup').classList.add('hidden'); stage.classList.remove('hidden');
+  syncSheet(); applyLive();
+  requestAnimationFrame(()=>{ off=0; paint(); });
+  await openCamera();
+};
+$('#back').onclick = () => {
+  setPlay(false); stopRec(); stopCamera();
+  stage.classList.add('hidden'); $('#setup').classList.remove('hidden'); save();
+};
+
+/* ================= Utilitários ================= */
+let toastT=0;
+function toast(msg,ms=3500){ const t=$('#toast'); t.textContent=msg; t.classList.remove('hidden'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.add('hidden'),ms); }
+addEventListener('resize',()=>{ if(!stage.classList.contains('hidden')){ applyMode(); paint(); } });
+</script>
+</body>
+</html>
