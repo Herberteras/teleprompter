@@ -122,7 +122,7 @@
     padding:8px 18px 20px; -webkit-overflow-scrolling:touch; }
   /* mesmo no tema claro do sistema, o painel sobre o vídeo continua escuro e legível */
   @media (prefers-color-scheme: light) {
-    #sheet { --fg:#f2f2f2; --muted:#9aa0a6; --pill:#26292e; --border:#2a2d31; }
+    #sheet, #result { --fg:#f2f2f2; --muted:#9aa0a6; --pill:#26292e; --border:#2a2d31; }
   }
   .grab { width:40px; height:4px; background:#555; border-radius:4px; margin:6px auto 10px; }
   .set { margin:16px 0; }
@@ -148,6 +148,25 @@
     font-size:130px; font-weight:800; text-shadow:0 4px 24px #000; }
   #toast { position:absolute; left:50%; top:14%; transform:translateX(-50%); z-index:8;
     background:rgba(0,0,0,.88); padding:12px 18px; border-radius:12px; max-width:85%; text-align:center; }
+
+  /* ===== Telinha de resultado (salvar/compartilhar) ===== */
+  #result { position:absolute; inset:0; z-index:9; display:flex; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.82); padding:20px; }
+  #result .rcard { width:100%; max-width:420px; background:#17191c; border:1px solid #2a2d31;
+    border-radius:20px; padding:22px; text-align:center; box-shadow:0 20px 60px rgba(0,0,0,.6); }
+  #result h3 { margin:2px 0 4px; font-size:22px; color:var(--fg); }
+  #result .rsub { margin:0 0 16px; font-size:14px; color:#9aa0a6; }
+  .ritem { display:flex; align-items:center; gap:12px; background:#101214; border:1px solid #2a2d31;
+    border-radius:14px; padding:12px; margin-bottom:12px; text-align:left; }
+  .ritem .rvid { width:52px; height:52px; border-radius:10px; flex:0 0 auto; object-fit:cover; background:#000; }
+  .ritem .rmeta { flex:1; min-width:0; }
+  .ritem .rmeta b { display:block; font-size:15px; color:var(--fg); }
+  .ritem .rmeta small { color:#9aa0a6; font-size:12px; }
+  .ritem .rsave { background:linear-gradient(135deg,var(--accent),var(--accent2)); color:#fff;
+    font-weight:700; padding:11px 15px; border-radius:11px; white-space:nowrap; }
+  .ritem .rdl { background:rgba(255,255,255,.12); color:#fff; font-weight:600; padding:11px 13px; border-radius:11px; }
+  #resultClose { width:100%; margin-top:4px; padding:14px; border-radius:13px; font-weight:700;
+    background:rgba(255,255,255,.12); color:#fff; }
 </style>
 </head>
 <body>
@@ -247,6 +266,15 @@
   <div id="editor" class="hidden">
     <textarea id="editText"></textarea>
     <div class="erow"><button id="editCancel">Cancelar</button><button id="editApply">Aplicar</button></div>
+  </div>
+
+  <div id="result" class="hidden">
+    <div class="rcard">
+      <h3>🎬 Gravação pronta!</h3>
+      <p class="rsub"></p>
+      <div id="resultList"></div>
+      <button id="resultClose">Gravar de novo</button>
+    </div>
   </div>
 </section>
 
@@ -531,7 +559,7 @@ function startRec(){
   const defs = cfg.format==='both'
     ? [{ ar:9/16, label:'-vertical', fit:'cover', src:camV }, { ar:16/9, label:'-horizontal', fit:'cover', src:camH }]
     : [{ ar:formatAR(), label:'', fit:'cover', src:cam }];
-  pipes = [];
+  pipes = []; recResults = [];
   for (const d of defs) {
     const vw=d.src.videoWidth||cam.videoWidth||1280, vh=d.src.videoHeight||cam.videoHeight||720;
     const {cw,ch}=targetSize(vw,vh,d.ar);
@@ -544,11 +572,12 @@ function startRec(){
     try { r=new MediaRecorder(mixed,{mimeType:pickMime()}); }
     catch(e){ continue; }
     r.ondataavailable=e=>{ if(e.data.size) chunks.push(e.data); };
-    r.onstop=()=>saveVideo(chunks, d.label);
+    r.onstop=()=>collectResult(chunks, d.label);
     r.start();
     pipes.push({ canvas:c, ctx:cx, rec:r, fit:d.fit, src:d.src });
   }
   if (!pipes.length){ toast('Este navegador não grava vídeo.'); return; }
+  recExpected = pipes.length;
   drawing=true; drawFrame();
   $('#recBtn').classList.add('recording');
   if (!playing) setPlay(true);
@@ -562,30 +591,66 @@ function stopRec(){
   $('#recBtn').classList.remove('recording'); setPlay(false);
 }
 
-// Fila de downloads: salva um vídeo de cada vez, com intervalo entre eles.
-// (navegadores — sobretudo no celular — bloqueiam 2 downloads disparados no mesmo instante,
-//  por isso no "Os dois" só vinha o primeiro arquivo.)
-let dlQueue=[], dlBusy=false;
-function saveVideo(chunks, label){
-  if (!chunks.length) { toast('A gravação não capturou vídeo neste navegador. Tente no Edge ou Chrome.', 6000); return; }
-  dlQueue.push({ chunks, label });
-  processDownloads();
+// Ao parar, junta os vídeos e mostra uma telinha. No iPhone, "Salvar" abre o menu de
+// compartilhar (com "Salvar vídeo" -> galeria), pois um site não pode gravar direto na galeria.
+// No Android/computador, "Baixar" salva o arquivo.
+let recExpected=0, recResults=[], resultUrls=[];
+function collectResult(chunks, label){
+  recResults.push(chunks.length ? makeResult(chunks, label) : null);
+  if (recResults.length < recExpected) return;       // espera todas as saídas pararem
+  const vids = recResults.filter(Boolean);
+  recResults = [];
+  if (!vids.length){ toast('A gravação não capturou vídeo neste navegador. Tente no Edge ou Chrome.', 6000); return; }
+  showResults(vids);
 }
-function processDownloads(){
-  if (dlBusy || !dlQueue.length) return;
-  dlBusy = true;
-  const { chunks, label } = dlQueue.shift();
+function makeResult(chunks, label){
   const type=chunks[0].type||'video/webm'; const ext=type.includes('mp4')?'mp4':'webm';
-  const blob=new Blob(chunks,{type}); const url=URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  a.href=url; a.download='teleprompter-'+Date.now()+(label||'')+'.'+ext;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),15000);
-  const nome = label==='-vertical'?' (em pé)' : label==='-horizontal'?' (deitado)' : '';
-  toast('Vídeo salvo'+nome+' nos downloads.');
-  // espaça o próximo download pra o navegador não bloquear
-  setTimeout(()=>{ dlBusy=false; processDownloads(); }, 1200);
+  const blob=new Blob(chunks,{type});
+  const nome = label==='-vertical'?'Em pé (9:16)' : label==='-horizontal'?'Deitado (16:9)' : 'Seu vídeo';
+  const name='apexprompter-'+Date.now()+(label||'')+'.'+ext;
+  return { blob, type, ext, name, nome };
 }
+function canShareFiles(v){
+  try { return !!(navigator.canShare && navigator.canShare({ files:[new File([v.blob], v.name, {type:v.type})] })); }
+  catch(e){ return false; }
+}
+function showResults(vids){
+  const list=$('#resultList'); list.innerHTML=''; resultUrls.forEach(u=>URL.revokeObjectURL(u)); resultUrls=[];
+  const shareable = canShareFiles(vids[0]);
+  $('#result .rsub').textContent = shareable
+    ? 'Toque em “Salvar” para enviar à galeria ou compartilhar.'
+    : 'Toque em “Baixar” para salvar o arquivo.';
+  vids.forEach(v=>{
+    const url=URL.createObjectURL(v.blob); resultUrls.push(url); v._url=url;
+    const row=document.createElement('div'); row.className='ritem';
+    const vid=document.createElement('video'); vid.className='rvid'; vid.src=url; vid.muted=true;
+    vid.playsInline=true; vid.preload='metadata';
+    vid.onclick=()=>{ vid.paused?vid.play():vid.pause(); };
+    const meta=document.createElement('div'); meta.className='rmeta';
+    meta.innerHTML='<b>'+v.nome+'</b><small>'+Math.round(v.blob.size/1024)+' KB · '+v.ext.toUpperCase()+'</small>';
+    const save=document.createElement('button'); save.className='rsave';
+    save.textContent = shareable ? 'Salvar' : 'Baixar';
+    save.onclick=()=>saveOrShare(v, shareable);
+    row.append(vid, meta, save);
+    list.appendChild(row);
+  });
+  $('#result').classList.remove('hidden');
+}
+function saveOrShare(v, shareable){
+  const file=new File([v.blob], v.name, {type:v.type});
+  if (shareable && navigator.canShare && navigator.canShare({files:[file]})){
+    navigator.share({ files:[file], title:v.nome }).catch(()=>{});
+  } else {
+    const a=document.createElement('a'); a.href=v._url; a.download=v.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('Vídeo baixado.');
+  }
+}
+$('#resultClose').onclick=()=>{
+  $('#result').classList.add('hidden');
+  resultUrls.forEach(u=>URL.revokeObjectURL(u)); resultUrls=[];
+  $('#resultList').innerHTML='';
+};
 
 /* ================= Aplicar configurações ao vivo ================= */
 function applyLive(){
