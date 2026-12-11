@@ -251,7 +251,7 @@ function buildText() {
 }
 
 /* ================= Rolagem ================= */
-let off = 0, playing = false, raf = 0, last = 0;
+let off = 0, playing = false, raf = 0, last = 0, voiceFellBack = false;
 const areaH = () => overlay.clientHeight;
 const startY = () => areaH() / 2;
 const maxOff = () => Math.max(1, scroller.scrollHeight + startY());
@@ -262,7 +262,7 @@ function frame(t) {
   if (!playing) return;
   if (!last) last = t;
   const dt = (t - last) / 1000; last = t;
-  if (!cfg.voice) {
+  if (!cfg.voice || voiceFellBack) {
     off = Math.min(maxOff(), off + cfg.speed * 11 * dt);
     paint();
     if (off >= maxOff()) return setPlay(false);
@@ -286,8 +286,14 @@ function startVoice() {
   if (recog) return;
   recog = new SR(); recog.lang = 'pt-BR'; recog.continuous = true; recog.interimResults = true;
   recog.onresult = e => { let txt=''; for (let i=e.resultIndex;i<e.results.length;i++) txt+=' '+e.results[i][0].transcript; follow(txt); };
-  recog.onerror = ev => { if (ev.error==='network') toast('Este navegador bloqueou o serviço de voz (ex.: Brave). Use Chrome ou Edge.', 6000); };
-  recog.onend = () => { if (playing && cfg.voice) { recog=null; startVoice(); } };
+  recog.onerror = ev => {
+    if (ev.error==='network' || ev.error==='service-not-allowed') {
+      // Brave bloqueia o reconhecimento de voz. Em vez de travar, segue rolando pela velocidade.
+      voiceFellBack = true; stopVoice();
+      toast('Voz bloqueada neste navegador (ex.: Brave) — seguindo pela velocidade. Pra usar a voz, abra no Edge ou Chrome.', 6500);
+    }
+  };
+  recog.onend = () => { if (playing && cfg.voice && !voiceFellBack) { recog=null; startVoice(); } };
   try { recog.start(); } catch (e) {}
 }
 function stopVoice() {
@@ -356,11 +362,15 @@ function applyMode(){
   frameEl.classList.add('hidden'); frame2El.classList.add('hidden');
   if (both) {
     camV.style.objectFit = 'cover'; camH.style.objectFit = 'cover';  // recorte correto de cada formato
-    if (overlay.parentElement !== dboxV) dboxV.appendChild(overlay);  // texto sobre a câmera em pé
-    // limpa estilos de caixa do modo simples para a CSS valer dentro da prévia
-    Object.assign(overlay.style, { left:'', top:'', right:'', width:'', height:cfg.area+'%', transform:'', zIndex:'2' });
+    // texto fica no STAGE (não dentro da caixa vertical, que o cortaria): assim pode usar a
+    // largura da caixa HORIZONTAL (mais larga = mais legível no celular), por cima da câmera em pé
+    if (overlay.parentElement !== stage) stage.insertBefore(overlay, $('#top'));
     Object.assign(cam.style, { left:'0', top:'0', width:'100%', height:'100%' });
     bindPreviews(); layoutDual();
+    const sr=stage.getBoundingClientRect(), rv=dboxV.getBoundingClientRect(), rh=dboxH.getBoundingClientRect();
+    const colW = Math.min(sr.width-12, Math.max(rh.width, rv.width)); // largura da caixa horizontal
+    Object.assign(overlay.style, { left:((sr.width-colW)/2)+'px', right:'auto', top:(rv.top-sr.top)+'px',
+      width:colW+'px', height:(rv.height*cfg.area/100)+'px', transform:'none', zIndex:'5' });
   } else {
     if (overlay.parentElement !== stage) stage.insertBefore(overlay, $('#top'));
     // câmera e legenda viram uma CAIXA central no formato escolhido (= o que será gravado)
@@ -506,15 +516,29 @@ function stopRec(){
   $('#recBtn').classList.remove('recording'); setPlay(false);
 }
 
+// Fila de downloads: salva um vídeo de cada vez, com intervalo entre eles.
+// (navegadores — sobretudo no celular — bloqueiam 2 downloads disparados no mesmo instante,
+//  por isso no "Os dois" só vinha o primeiro arquivo.)
+let dlQueue=[], dlBusy=false;
 function saveVideo(chunks, label){
   if (!chunks.length) return;
+  dlQueue.push({ chunks, label });
+  processDownloads();
+}
+function processDownloads(){
+  if (dlBusy || !dlQueue.length) return;
+  dlBusy = true;
+  const { chunks, label } = dlQueue.shift();
   const type=chunks[0].type||'video/webm'; const ext=type.includes('mp4')?'mp4':'webm';
   const blob=new Blob(chunks,{type}); const url=URL.createObjectURL(blob);
   const a=document.createElement('a');
-  a.href=url; a.download='teleprompter-'+Date.now()+(label||'')+'.'+ext; a.click();
+  a.href=url; a.download='teleprompter-'+Date.now()+(label||'')+'.'+ext;
+  document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),15000);
   const nome = label==='-vertical'?' (em pé)' : label==='-horizontal'?' (deitado)' : '';
   toast('Vídeo salvo'+nome+' nos downloads.');
+  // espaça o próximo download pra o navegador não bloquear
+  setTimeout(()=>{ dlBusy=false; processDownloads(); }, 1200);
 }
 
 /* ================= Aplicar configurações ao vivo ================= */
