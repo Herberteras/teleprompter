@@ -60,6 +60,7 @@
   .setup-set .srow span { color:var(--accent); font-weight:700; }
   .setup-set input[type=range] { width:100%; accent-color:var(--accent); margin-top:6px; }
   #setupMsg { color:var(--accent); margin-top:14px; font-weight:600; }
+  .ver { text-align:center; color:var(--muted); font-size:11px; margin:14px 0 4px; opacity:.75; letter-spacing:.3px; }
 
   /* ===== Palco ===== */
   #stage { position:fixed; inset:0; background:#000; }
@@ -197,6 +198,7 @@
 
   <div id="setupMsg" class="hidden"></div>
   <button id="start">Abrir câmera e começar</button>
+  <p class="ver" id="ver"></p>
 </section>
 
 <!-- ===== TELA 2: PALCO ===== -->
@@ -280,8 +282,10 @@
 
 <script>
 'use strict';
+const APP_VERSION = '5.3';   // aparece na tela de abertura, pra conferir qual versão está no ar
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
+$('#ver').textContent = 'ApexPrompter v' + APP_VERSION;
 
 /* ================= Configurações ================= */
 const cfg = {
@@ -567,12 +571,14 @@ function startRec(){
     const cx=c.getContext('2d');
     const mixed=new MediaStream();
     c.captureStream(30).getVideoTracks().forEach(t=>mixed.addTrack(t));
-    stream.getAudioTracks().forEach(t=>mixed.addTrack(t)); // mesmo áudio nas duas
+    // cada gravação recebe o SEU PRÓPRIO áudio (um clone). Compartilhar a mesma faixa de áudio
+    // entre dois gravadores bagunça os tempos (dts) e deixa o arquivo "quebrado" em alguns aparelhos.
+    stream.getAudioTracks().forEach(t=>mixed.addTrack(t.clone()));
     const chunks=[]; let r;
     try { r=new MediaRecorder(mixed,{mimeType:pickMime()}); }
     catch(e){ continue; }
     r.ondataavailable=e=>{ if(e.data.size) chunks.push(e.data); };
-    r.onstop=()=>collectResult(chunks, d.label);
+    r.onstop=()=>{ try { mixed.getTracks().forEach(t=>{ if(t.kind==='audio') t.stop(); }); } catch(e){} collectResult(chunks, d.label); };
     r.start();
     pipes.push({ canvas:c, ctx:cx, rec:r, fit:d.fit, src:d.src });
   }
@@ -648,8 +654,10 @@ function saveOrShare(v, shareable){
   downloadVideo(v);
 }
 function downloadVideo(v){
-  const a=document.createElement('a'); a.href=v._url||URL.createObjectURL(v.blob); a.download=v.name;
+  const url=URL.createObjectURL(v.blob);          // URL nova na hora do clique (nunca uma "velha" já descartada)
+  const a=document.createElement('a'); a.href=url; a.download=v.name;
   document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),15000);
   toast('Vídeo baixado.');
 }
 $('#resultClose').onclick=()=>{
