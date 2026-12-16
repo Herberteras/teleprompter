@@ -8,6 +8,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="ApexPrompter">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d0e10'/%3E%3Cpath d='M32 14 L50 48 L38 48 L32 36 L26 48 L14 48 Z' fill='%23ff3b30'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-180.png">
 <title>ApexPrompter</title>
 <style>
   /* Tema ESCURO (padrão) — também usado na tela de filmagem, que é sempre escura */
@@ -216,6 +218,7 @@
 
   <div id="top">
     <button id="back">‹ Voltar</button>
+    <button id="fs">⛶ Tela cheia</button>
     <button id="flip">Virar câmera</button>
   </div>
 
@@ -282,10 +285,224 @@
 
 <script>
 'use strict';
-const APP_VERSION = '5.3';   // aparece na tela de abertura, pra conferir qual versão está no ar
+const APP_VERSION = '5.4';   // aparece na tela de abertura, pra conferir qual versão está no ar
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 $('#ver').textContent = 'ApexPrompter v' + APP_VERSION;
+// instala como app (PWA) e habilita funcionar offline
+if ('serviceWorker' in navigator) {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+/* ===== mp4fix: converte o MP4 "fragmentado" do MediaRecorder em MP4 progressivo (moov no início,
+   tempos arrumados) para abrir bem em editores (CapCut/InShot/Premiere). Em erro, LANÇA e o app
+   usa o arquivo original. Testado nos 5 formatos antes de entrar aqui. ===== */
+const remuxFmp4 = (function () {
+  'use strict';
+  const T = s => s.charCodeAt(0);
+  function type4(dv, p){ return String.fromCharCode(dv.getUint8(p),dv.getUint8(p+1),dv.getUint8(p+2),dv.getUint8(p+3)); }
+  function boxes(u8, dv, start, end){
+    const out=[]; let p=start;
+    while (p+8<=end){
+      let size=dv.getUint32(p); const t=type4(dv,p+4); let hdr=8;
+      if (size===1){ size = dv.getUint32(p+8)*4294967296 + dv.getUint32(p+12); hdr=16; }
+      else if (size===0){ size = end-p; }
+      if (size<hdr || p+size>end) break;
+      out.push({ type:t, start:p, dataStart:p+hdr, end:p+size, size });
+      p += size;
+    }
+    return out;
+  }
+  const find = (arr,t)=>arr.find(b=>b.type===t);
+  function children(u8,dv,b){ return boxes(u8,dv,b.dataStart,b.end); }
+  const slice = (u8,b)=> u8.subarray(b.start,b.end);
+  function box(type, parts){
+    let len=8; for(const p of parts) len+=p.length;
+    const out=new Uint8Array(len); const dv=new DataView(out.buffer);
+    dv.setUint32(0,len); out[4]=T(type[0]);out[5]=T(type[1]);out[6]=T(type[2]);out[7]=T(type[3]);
+    let o=8; for(const p of parts){ out.set(p,o); o+=p.length; }
+    return out;
+  }
+  function concat(arrs){ let n=0; for(const a of arrs) n+=a.length; const o=new Uint8Array(n); let p=0; for(const a of arrs){o.set(a,p);p+=a.length;} return o; }
+  function fullbox(type, version, flags, parts){
+    const vf=new Uint8Array(4); vf[0]=version; vf[1]=(flags>>16)&255; vf[2]=(flags>>8)&255; vf[3]=flags&255;
+    return box(type,[vf,...parts]);
+  }
+  function buildStts(samples){
+    const e=[]; let i=0;
+    while(i<samples.length){ let j=i, d=samples[i].dur; while(j<samples.length&&samples[j].dur===d) j++; e.push([j-i,d]); i=j; }
+    const body=new Uint8Array(4+e.length*8); const dv=new DataView(body.buffer); dv.setUint32(0,e.length);
+    let o=4; for(const [c,d] of e){ dv.setUint32(o,c); dv.setUint32(o+4,d); o+=8; }
+    return fullbox('stts',0,0,[body]);
+  }
+  function buildCtts(samples){
+    if(!samples.some(s=>s.cto)) return null;
+    const e=[]; let i=0;
+    while(i<samples.length){ let j=i, c=samples[i].cto; while(j<samples.length&&samples[j].cto===c) j++; e.push([j-i,c]); i=j; }
+    const body=new Uint8Array(4+e.length*8); const dv=new DataView(body.buffer); dv.setUint32(0,e.length);
+    let o=4; for(const [cnt,c] of e){ dv.setUint32(o,cnt); dv.setInt32(o+4,c); o+=8; }
+    return fullbox('ctts',1,0,[body]);
+  }
+  function buildStsc(n){
+    const body=new Uint8Array(4+12); const dv=new DataView(body.buffer);
+    dv.setUint32(0,1); dv.setUint32(4,1); dv.setUint32(8,n); dv.setUint32(12,1);
+    return fullbox('stsc',0,0,[body]);
+  }
+  function buildStsz(samples){
+    const body=new Uint8Array(8+samples.length*4); const dv=new DataView(body.buffer);
+    dv.setUint32(0,0); dv.setUint32(4,samples.length);
+    let o=8; for(const s of samples){ dv.setUint32(o,s.size); o+=4; }
+    return fullbox('stsz',0,0,[body]);
+  }
+  function buildStco(offset){
+    const body=new Uint8Array(8); const dv=new DataView(body.buffer); dv.setUint32(0,1); dv.setUint32(4,offset>>>0);
+    return fullbox('stco',0,0,[body]);
+  }
+  function buildStss(samples){
+    const idx=[]; samples.forEach((s,i)=>{ if(s.sync) idx.push(i+1); });
+    if(idx.length===0 || idx.length===samples.length) return null;
+    const body=new Uint8Array(4+idx.length*4); const dv=new DataView(body.buffer); dv.setUint32(0,idx.length);
+    let o=4; for(const i of idx){ dv.setUint32(o,i); o+=4; }
+    return fullbox('stss',0,0,[body]);
+  }
+  function patchDur(u8dv, boxU8, kind){
+    const dv=new DataView(boxU8.buffer, boxU8.byteOffset, boxU8.byteLength);
+    const version=boxU8[8];
+    let ts=null, durPos, is64=false;
+    if(kind==='mvhd'){ if(version===1){ durPos=8+4+8+8+4; is64=true; } else { durPos=8+4+4+4+4; } ts=dv.getUint32(version===1?8+4+8+8:8+4+4+4); }
+    if(kind==='mdhd'){ if(version===1){ durPos=8+4+8+8+4; is64=true; ts=dv.getUint32(8+4+8+8);} else { durPos=8+4+4+4+4; ts=dv.getUint32(8+4+4+4);} }
+    if(kind==='tkhd'){ if(version===1){ durPos=8+4+8+8+4+4; is64=true; } else { durPos=8+4+4+4+4+4; } }
+    return { timescale:ts, set(d){ if(is64){ dv.setUint32(durPos, Math.floor(d/4294967296)); dv.setUint32(durPos+4, d>>>0);} else dv.setUint32(durPos, d>>>0); } };
+  }
+  function trackIdOf(boxU8){ const dv=new DataView(boxU8.buffer,boxU8.byteOffset,boxU8.byteLength); const v=boxU8[8]; return dv.getUint32(v===1?8+4+8+8:8+4+4+4); }
+  function remux(input){
+    const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const top = boxes(u8,dv,0,u8.length);
+    const ftyp = find(top,'ftyp'), moov = find(top,'moov');
+    if(!ftyp||!moov) throw new Error('sem ftyp/moov');
+    const moofs = top.filter(b=>b.type==='moof');
+    if(!moofs.length) throw new Error('já é progressivo');
+    const moovKids = children(u8,dv,moov);
+    const mvhd = find(moovKids,'mvhd');
+    const movieTs = new DataView(u8.buffer,u8.byteOffset).getUint32(mvhd.dataStart + (u8[mvhd.start+8]===1?4+8+8:4+4+4));
+    const trakBoxes = moovKids.filter(b=>b.type==='trak');
+    const mvex = find(moovKids,'mvex');
+    const trex={};
+    if(mvex){ for(const t of children(u8,dv,mvex).filter(b=>b.type==='trex')){ const p=t.dataStart+4; trex[dv.getUint32(p)]={dur:dv.getUint32(p+8),size:dv.getUint32(p+12),flags:dv.getUint32(p+16)}; } }
+    const tracks = trakBoxes.map(trak=>{
+      const tk=children(u8,dv,trak);
+      const tkhd=find(tk,'tkhd');
+      const mdia=find(tk,'mdia');
+      const mk=children(u8,dv,mdia);
+      const mdhd=find(mk,'mdhd');
+      const minf=find(mk,'minf');
+      const stbl=find(children(u8,dv,minf),'stbl');
+      const stsd=find(children(u8,dv,stbl),'stsd');
+      const tid=trackIdOf(slice(u8,tkhd));
+      return { trak,tkhd,mdia,mdhd,minf,stbl,stsd,tid, samples:[] };
+    });
+    const byId={}; tracks.forEach(t=>byId[t.tid]=t);
+    for(const moof of moofs){
+      for(const traf of children(u8,dv,moof).filter(b=>b.type==='traf')){
+        const tk=children(u8,dv,traf);
+        const tfhd=find(tk,'tfhd'); const flags=dv.getUint32(tfhd.dataStart)&0xffffff;
+        let p=tfhd.dataStart+4; const tid=dv.getUint32(p); p+=4;
+        const tr=byId[tid]; if(!tr) continue;
+        const def=trex[tid]||{dur:0,size:0,flags:0};
+        let base=moof.start;
+        if(flags&0x01){ base=dv.getUint32(p)*4294967296+dv.getUint32(p+4); p+=8; }
+        if(flags&0x02){ p+=4; }
+        let dDur=def.dur,dSize=def.size,dFlags=def.flags;
+        if(flags&0x08){ dDur=dv.getUint32(p); p+=4; }
+        if(flags&0x10){ dSize=dv.getUint32(p); p+=4; }
+        if(flags&0x20){ dFlags=dv.getUint32(p); p+=4; }
+        for(const trun of tk.filter(b=>b.type==='trun')){
+          const tfl=dv.getUint32(trun.dataStart)&0xffffff; const ver=u8[trun.start+8];
+          let q=trun.dataStart+4; const cnt=dv.getUint32(q); q+=4;
+          let dataOff=0; if(tfl&0x01){ dataOff=dv.getInt32(q); q+=4; }
+          let firstFlags=null; if(tfl&0x04){ firstFlags=dv.getUint32(q); q+=4; }
+          let cur=base+dataOff;
+          for(let i=0;i<cnt;i++){
+            let dur=dDur,size=dSize,fl=dFlags,cto=0;
+            if(tfl&0x100){ dur=dv.getUint32(q); q+=4; }
+            if(tfl&0x200){ size=dv.getUint32(q); q+=4; }
+            if(tfl&0x400){ fl=dv.getUint32(q); q+=4; } else if(i===0&&firstFlags!==null) fl=firstFlags;
+            if(tfl&0x800){ cto = ver===1?dv.getInt32(q):dv.getUint32(q); q+=4; }
+            const sync = !((fl>>16)&0x1);
+            tr.samples.push({ size,dur,cto,sync,off:cur });
+            cur+=size;
+          }
+        }
+      }
+    }
+    for(const tr of tracks){
+      const pos=tr.samples.map(s=>s.dur).filter(d=>d>0).sort((a,b)=>a-b);
+      const med = pos.length? pos[Math.floor(pos.length/2)] : 1;
+      for(const s of tr.samples){ if(!(s.dur>0)) s.dur=med; }
+    }
+    let mdatData=[]; const trackDataLen=[];
+    for(const tr of tracks){
+      if(!tr.samples.length) throw new Error('track sem samples');
+      const parts=tr.samples.map(s=>u8.subarray(s.off,s.off+s.size));
+      const data=concat(parts); mdatData.push(data); trackDataLen.push(data.length);
+    }
+    const trackDur = tracks.map(tr=>tr.samples.reduce((a,s)=>a+s.dur,0));
+    const newTraks = tracks.map((tr,ti)=>{
+      const stbl = (()=>{
+        const kids=[ slice(u8,tr.stsd) ];
+        kids.push(buildStts(tr.samples));
+        const ctts=buildCtts(tr.samples); if(ctts) kids.push(ctts);
+        const stss=buildStss(tr.samples); if(stss) kids.push(stss);
+        kids.push(buildStsc(tr.samples.length));
+        kids.push(buildStsz(tr.samples));
+        kids.push(buildStco(0));
+        return box('stbl',kids);
+      })();
+      const minfKids=children(u8,dv,tr.minf).map(b=> b.type==='stbl'?stbl:slice(u8,b));
+      const minf=box('minf',minfKids);
+      const mdhdU8=slice(u8,tr.mdhd).slice(); const ph=patchDur(dv,mdhdU8,'mdhd'); ph.set(trackDur[ti]);
+      const mdiaKids=children(u8,dv,tr.mdia).map(b=> b.type==='minf'?minf : b.type==='mdhd'?mdhdU8 : slice(u8,b));
+      const mdia=box('mdia',mdiaKids);
+      const trackTs = new DataView(mdhdU8.buffer).getUint32(u8[tr.mdhd.start+8]===1?8+4+8+8:8+4+4+4);
+      const tkhdU8=slice(u8,tr.tkhd).slice(); const pt=patchDur(dv,tkhdU8,'tkhd'); pt.set(Math.round(trackDur[ti]*movieTs/trackTs));
+      const trakKids=children(u8,dv,tr.trak).map(b=> b.type==='mdia'?mdia : b.type==='tkhd'?tkhdU8 : slice(u8,b));
+      return box('trak',trakKids);
+    });
+    const mvhdU8=slice(u8,mvhd).slice();
+    const pm=patchDur(dv,mvhdU8,'mvhd');
+    const movieDur = Math.max(...tracks.map((tr,ti)=>{ const tTs=new DataView(slice(u8,tr.mdhd).buffer, slice(u8,tr.mdhd).byteOffset).getUint32(u8[tr.mdhd.start+8]===1?8+4+8+8:8+4+4+4); return Math.round(trackDur[ti]*movieTs/tTs); }));
+    pm.set(movieDur);
+    const moovKidsNew=[];
+    for(const b of moovKids){
+      if(b.type==='mvex') continue;
+      if(b.type==='mvhd'){ moovKidsNew.push(mvhdU8); continue; }
+      if(b.type==='trak'){ moovKidsNew.push(newTraks.shift()); continue; }
+      moovKidsNew.push(slice(u8,b));
+    }
+    const moovNew=box('moov',moovKidsNew);
+    const ftypU8=slice(u8,ftyp);
+    const mdatBody=concat(mdatData);
+    const mdat=box('mdat',[mdatBody]);
+    const out=concat([ftypU8,moovNew,mdat]);
+    const odv=new DataView(out.buffer);
+    const mdatDataStart = ftypU8.length + moovNew.length + 8;
+    let acc=mdatDataStart, ti=0;
+    const otop=boxes(out,odv,0,out.length);
+    const omoov=find(otop,'moov');
+    for(const trak of children(out,odv,omoov).filter(b=>b.type==='trak')){
+      const mdia=find(children(out,odv,trak),'mdia');
+      const minf=find(children(out,odv,mdia),'minf');
+      const stbl=find(children(out,odv,minf),'stbl');
+      const stco=find(children(out,odv,stbl),'stco');
+      odv.setUint32(stco.dataStart+4, 1);
+      odv.setUint32(stco.dataStart+8, acc>>>0);
+      acc += trackDataLen[ti]; ti++;
+    }
+    return out;
+  }
+  return remux;
+})();
 
 /* ================= Configurações ================= */
 const cfg = {
@@ -349,9 +566,21 @@ function setPlay(on) {
   playing = on;
   $('#dPlay').classList.toggle('active', on);
   $('#dPlay').querySelector('span').textContent = on ? 'Pausar' : 'Rolar';
-  if (on) { last = 0; raf = requestAnimationFrame(frame); if (cfg.voice) startVoice(); }
-  else { cancelAnimationFrame(raf); stopVoice(); }
+  if (on) { last = 0; raf = requestAnimationFrame(frame); if (cfg.voice) startVoice(); acquireWake(); }
+  else { cancelAnimationFrame(raf); stopVoice(); if (!pipes.length) releaseWake(); }
 }
+
+/* ===== manter a tela acesa enquanto lê/grava (Wake Lock) ===== */
+let wakeLock = null;
+async function acquireWake() {
+  try { if (!wakeLock && 'wakeLock' in navigator) {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } } catch (e) {}
+}
+function releaseWake() { try { if (wakeLock) wakeLock.release(); } catch (e) {} wakeLock = null; }
+// se o sistema soltou o wake lock (ex.: trocou de app e voltou), pega de novo se ainda estiver rolando/gravando
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (playing || pipes.length)) acquireWake(); });
 
 /* ================= Voz (online: Web Speech — Chrome/Edge) ================= */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -405,6 +634,16 @@ async function openCamera() {
 }
 function stopCamera() { if (stream) { stream.getTracks().forEach(t=>t.stop()); stream=null; } }
 $('#flip').onclick = async () => { cfg.facing = cfg.facing==='user'?'environment':'user'; syncSheet(); await openCamera(); };
+
+/* ===== Tela cheia ===== */
+const fsEl = document.documentElement;
+function updateFs(){ const b=$('#fs'); if (b) b.textContent = document.fullscreenElement ? '⛶ Sair' : '⛶ Tela cheia'; }
+$('#fs').onclick = () => {
+  if (document.fullscreenElement) { document.exitFullscreen && document.exitFullscreen().catch(()=>{}); return; }
+  if (fsEl.requestFullscreen) fsEl.requestFullscreen({ navigationUI:'hide' }).catch(()=>{});
+  else toast('No iPhone, instale o app (Compartilhar → Adicionar à Tela de Início) para abrir em tela cheia.', 6000);
+};
+document.addEventListener('fullscreenchange', updateFs);
 
 const frame2El = $('#frame2');
 const dual = $('#dual'), dboxV = $('#dboxV'), dboxH = $('#dboxH'), camV = $('#camV'), camH = $('#camH');
@@ -607,6 +846,19 @@ function collectResult(chunks, label){
   const vids = recResults.filter(Boolean);
   recResults = [];
   if (!vids.length){ toast('A gravação não capturou vídeo neste navegador. Tente no Edge ou Chrome.', 6000); return; }
+  finalizeResults(vids);
+}
+// arruma cada MP4 (progressivo, abre bem em editor). Se o remux falhar, mantém o original.
+async function finalizeResults(vids){
+  for (const v of vids){
+    try {
+      if (v.type && v.type.indexOf('mp4') >= 0){
+        const buf = new Uint8Array(await v.blob.arrayBuffer());
+        const out = remuxFmp4(buf);
+        if (out && out.length > 0){ v.blob = new Blob([out], { type:v.type }); }
+      }
+    } catch (e) { /* rede de segurança: fica com o arquivo original */ }
+  }
   showResults(vids);
 }
 function makeResult(chunks, label){
